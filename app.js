@@ -1,4 +1,5 @@
 import { SHADERS } from './shaders/index.js';
+import { createStardustSynth } from './audio/stardust-synth.js';
 
 const shell = document.getElementById('app-shell');
 const canvas = document.getElementById('shader-canvas');
@@ -12,6 +13,13 @@ const hudName = document.getElementById('hud-name');
 const statFps = document.getElementById('stat-fps');
 const statPts = document.getElementById('stat-pts');
 const statPtr = document.getElementById('stat-ptr');
+
+const btnAudio = document.getElementById('btn-audio');
+const ledAudio = document.getElementById('led-audio');
+const labelAudio = document.getElementById('label-audio');
+const btnAudioInline = document.getElementById('btn-audio-inline');
+const audioVol = document.getElementById('audio-vol');
+const audioVolVal = document.getElementById('audio-vol-val');
 
 const btnPause = document.getElementById('btn-pause');
 const ledRun = document.getElementById('led-run');
@@ -32,6 +40,7 @@ const btnModalDlJs = document.getElementById('btn-modal-dl-js');
 const btnModalDlHtml = document.getElementById('btn-modal-dl-html');
 const tabBtns = Array.from(document.querySelectorAll('.tab-btn'));
 
+const synth = createStardustSynth();
 let activeShader = SHADERS[0];
 let params = { ...activeShader.defaultParams };
 let activePresetId = activeShader.presets[0]?.id || null;
@@ -186,7 +195,11 @@ function selectShader(shader) {
   hudName.textContent = shader.name;
   shaderDesc.textContent = shader.subtitle;
 
-  instance = shader.mount(canvas, params);
+  instance = shader.mount(canvas, params, {
+    onFluidStir(normX, normY, speed) {
+      synth.onFluidStir(normX, normY, speed);
+    },
+  });
   renderDeckStrip();
   renderPresets();
   renderControls();
@@ -240,6 +253,21 @@ function downloadFile(filename, content, mime) {
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+async function toggleAudio() {
+  const on = await synth.setEnabled(!synth.isEnabled());
+  ledAudio.className = on ? 'led led-cyan' : 'led led-off';
+  labelAudio.textContent = on ? 'SOUND ON' : 'SOUND';
+  btnAudioInline.textContent = on ? 'ACTIVE' : 'OFF';
+}
+
+btnAudio.addEventListener('click', toggleAudio);
+btnAudioInline.addEventListener('click', toggleAudio);
+audioVol.addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  synth.setVolume(v);
+  audioVolVal.textContent = `${Math.round(v * 100)} %`;
+});
 
 // Event Wiring
 btnPause.addEventListener('click', () => {

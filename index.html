@@ -32,6 +32,10 @@
           <span class="tele-item"><span class="tele-k">PTR</span><span class="tele-v" id="stat-ptr">+0.00,+0.00</span></span>
         </div>
 
+        <button class="hw-btn" id="btn-audio" type="button" title="Toggle Magical Stardust Audio">
+          <span class="led led-off" id="led-audio"></span>
+          <span id="label-audio">SOUND</span>
+        </button>
         <button class="hw-btn" id="btn-pause" type="button" title="Pause / Resume">
           <span class="led led-cyan" id="led-run"></span>
           <span id="label-pause">RUN</span>
@@ -61,7 +65,7 @@
           </div>
 
           <div class="stage-tag stage-tag-bl">
-            <span class="tag-hint">MOVE POINTER TO SHIFT 3D FIELD</span>
+            <span class="tag-hint">SWEEP POINTER TO STIR LIQUID POWDER · CLICK FOR RIPPLE</span>
           </div>
         </div>
       </section>
@@ -76,6 +80,21 @@
             </div>
           </div>
           <p class="console-desc" id="shader-desc"></p>
+        </div>
+
+        <!-- Stardust Audio Module -->
+        <div class="module-block">
+          <div class="module-header">
+            <span>STARDUST AUDIO</span>
+            <button class="mini-link" id="btn-audio-inline" type="button">OFF</button>
+          </div>
+          <div class="control-row">
+            <div class="control-meta">
+              <span class="control-name">CHIME & PAD GAIN</span>
+              <span class="control-val" id="audio-vol-val">55 %</span>
+            </div>
+            <input class="fader" id="audio-vol" type="range" min="0" max="1" step="0.01" value="0.55" />
+          </div>
         </div>
 
         <!-- Preset Tape Bank -->
