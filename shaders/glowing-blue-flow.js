@@ -1,8 +1,11 @@
 /**
  * Celestia Particles — Deck 01: Glowing Blue Particle Flow
- * Procedural billowing 3D silk-sheet particle field (pure WebGL, zero dependencies).
+ * Procedural billowing 3D silk & rheoscopic liquid-powder particle field
+ * with viscous vortex wakes & pointer stirring (pure WebGL, zero dependencies).
  * Apache-2.0 License
  */
+
+const TRAIL_LEN = 16;
 
 export const VERT_SRC = `
 precision highp float;
@@ -14,7 +17,7 @@ uniform float u_count;
 uniform vec2 u_res;
 uniform vec2 u_mouse;
 uniform float u_dpr;
-uniform float u_pass; // 0.0 = soft ambient bloom, 1.0 = crisp stardust sand
+uniform float u_pass; // 0.0 = soft ambient bloom, 1.0 = crisp suspended powder
 
 uniform float u_amplitude;
 uniform float u_fold;
@@ -23,6 +26,16 @@ uniform float u_glow;
 uniform float u_mouseStrength;
 uniform float u_scatter;
 uniform float u_tealMix;
+
+// Liquid-powder physics uniforms
+uniform float u_viscosity;
+uniform float u_vortex;
+uniform float u_fluidRadius;
+uniform float u_turbulence;
+
+// Ring buffer of active fluid wake impulses: xy = world pos, zw = velocity
+uniform vec4 u_trail[${TRAIL_LEN}];
+uniform float u_trailAge[${TRAIL_LEN}];
 
 uniform vec3 u_colorPrimary;
 uniform vec3 u_colorSecondary;
@@ -45,7 +58,6 @@ vec3 hash31(float p) {
   return fract((p3.xxy + p3.yzz) * p3.zyx);
 }
 
-// Smooth 3D value noise
 float noise3(vec3 p) {
   vec3 i = floor(p);
   vec3 f = fract(p);
@@ -88,11 +100,10 @@ mat2 rot(float a) {
 }
 
 void main() {
-  // Two billowing overlapping silk sheets (primary 72%, background veil 28%)
+  // Two billowing overlapping silk-liquid sheets (primary 72%, background veil 28%)
   float sheet = step(0.72, fract(a_id * 0.38196601125));
-  float sheetCount = max(u_count * (sheet < 0.5 ? 0.72 : 0.28), 1.0);
 
-  // Stratified uniform 2D grid + per-cell jitter => crisp sand texture with zero banding
+  // Stratified uniform 2D grid + per-cell jitter => fine suspended powder with zero banding
   float cols = floor(sqrt(u_count * 1.45));
   float rows = max(ceil(u_count / max(cols, 1.0)), 1.0);
   float colIdx = mod(a_id, cols);
@@ -101,10 +112,9 @@ void main() {
   vec3 rnd = hash31(a_id * 1.19 + u_pass * 47.3);
   float rnd4 = hash11(a_id * 3.17 + 11.4);
 
-  float u = ((colIdx + rnd.x) / max(cols, 1.0)) * 2.0 - 1.0; // [-1, 1] left -> right
-  float v = ((rowIdx + rnd.y) / max(rows, 1.0)) * 2.0 - 1.0; // [-1, 1] far -> near
+  float u = ((colIdx + rnd.x) / max(cols, 1.0)) * 2.0 - 1.0;
+  float v = ((rowIdx + rnd.y) / max(rows, 1.0)) * 2.0 - 1.0;
 
-  // Soft edge feathering so the sheet dissolves organically into black void
   float edgeX = 1.0 - smoothstep(0.86, 1.0, abs(u));
   float edgeZ = 1.0 - smoothstep(0.78, 1.0, abs(v));
   float edgeMask = edgeX * edgeZ;
@@ -112,46 +122,93 @@ void main() {
   float t = u_time * 0.14;
   float sheetPhase = sheet * 4.35;
 
-  // Broad 3D silk sheet coordinates
   float bx = u * 3.15;
   float bz = v * 2.45;
 
-  // Multi-scale domain-warped billowing silk surface
+  // Multi-scale domain-warped billowing silk & liquid currents
   vec3 p0 = vec3(bx * 0.56 - t * 0.42 + sheetPhase, bz * 0.58 + t * 0.18, t * 0.24 + sheet * 1.7);
   float n1 = fbm(p0);
-  float n2 = fbm(vec3(bx * 1.12 + n1 * 1.05 * u_fold + t * 0.20, bz * 1.08 - n1 * 0.85 * u_fold, t * 0.28 + 5.1 + sheetPhase));
-  float n3 = noise3(vec3(bx * 2.3 - t * 0.35, bz * 2.3, t * 0.4 + sheetPhase)) * 2.0 - 1.0;
+  float n2 = fbm(vec3(
+    bx * 1.12 + n1 * 1.05 * u_fold + t * 0.20,
+    bz * 1.08 - n1 * 0.85 * u_fold,
+    t * 0.28 + 5.1 + sheetPhase
+  ));
+  float n3 = noise3(vec3(bx * 2.4 - t * 0.35, bz * 2.4 + t * 0.22, t * 0.45 + sheetPhase)) * 2.0 - 1.0;
 
-  // Macro diagonal swell: calm lower-left rising dramatically toward upper-right
+  // Ambient underwater micro-turbulence (suspended mica powder drift)
+  vec3 turb = vec3(
+    noise3(vec3(bx * 1.8 + t * 0.5, bz * 1.8, t * 0.4)) - 0.5,
+    noise3(vec3(bx * 1.8, bz * 1.8 - t * 0.45, t * 0.4 + 4.1)) - 0.5,
+    noise3(vec3(bx * 1.8 - t * 0.35, bz * 1.8 + t * 0.35, t * 0.4 + 8.3)) - 0.5
+  ) * 0.32 * u_turbulence;
+
   float diagRise = bx * 0.22 + smoothstep(-0.1, 2.2, bx) * 0.48 - 0.18;
   float macroWave = sin(bx * 0.95 - bz * 0.72 - t * 0.65 + sheet * 2.2) * 0.38
                   + cos(bx * 0.58 + bz * 1.35 + t * 0.45 + sheet * 1.5) * 0.30;
 
-  // Lateral curl/fold displacement so crests overhang and turn tangent to camera rays
   float foldAmt = 0.68 * u_fold;
   vec3 pos;
-  pos.x = bx + n2 * foldAmt + sin(bz * 1.55 + n1 * 2.4 + t * 0.35) * 0.28 * u_fold;
-  pos.z = bz + n1 * foldAmt * 1.25 - sheet * 0.55;
+  pos.x = bx + n2 * foldAmt + sin(bz * 1.55 + n1 * 2.4 + t * 0.35) * 0.28 * u_fold + turb.x;
+  pos.z = bz + n1 * foldAmt * 1.25 - sheet * 0.55 + turb.z;
   pos.y = diagRise
         + (macroWave + n1 * 0.92 + n2 * 0.36 + n3 * 0.08) * u_amplitude
-        + sheet * 0.22;
+        + sheet * 0.22
+        + turb.y;
 
-  // Subtle scattered cosmic dust drifting off the main silk folds
-  float isDust = step(0.91, rnd.z) * u_pass;
-  pos += (hash31(a_id * 6.71) - 0.5) * mix(0.015, 0.24 * u_scatter, isDust);
+  // Subtle suspended powder mist drifting off the main silk folds
+  float isDust = step(0.90, rnd.z) * u_pass;
+  pos += (hash31(a_id * 6.71) - 0.5) * mix(0.016, 0.26 * u_scatter, isDust);
 
-  // Interactive mouse response: gentle local wave lift + smooth 3D camera parallax
+  // =========================================================================
+  // Rheoscopic Fluid-Powder Wake Simulation (16 trailing vortex impulses)
+  // =========================================================================
+  vec3 fluidDisp = vec3(0.0);
+  float stirEnergy = 0.0;
+  float baseRadius = max(0.28, u_fluidRadius);
+  // Individual grains have slightly varied buoyancy/drag so powder separates organically!
+  float grainMobility = 0.72 + 0.58 * rnd4;
+
+  for (int i = 0; i < ${TRAIL_LEN}; i++) {
+    float age = u_trailAge[i]; // 1.0 = fresh, 0.0 = settled
+    if (age > 0.005) {
+      vec4 node = u_trail[i];
+      vec2 delta = pos.xy - node.xy;
+      // Wake expands softly as it diffuses through the liquid
+      float r = baseRadius * (1.0 + (1.0 - age) * (0.65 + (1.0 - u_viscosity) * 0.6));
+      float d2 = dot(delta, delta);
+      float influence = exp(-d2 / (r * r)) * age;
+
+      vec2 vel = node.zw;
+      float speed = length(vel);
+
+      // 1. Viscous advection: drag powder along the cursor stream
+      vec2 advect = vel * (1.55 * influence);
+
+      // 2. Vortex curl: swirling eddies spinning off the cursor wake
+      // Handedness flips gently with cross product so both sides of wake curl like a real fluid!
+      float side = sign(delta.x * vel.y - delta.y * vel.x + 0.0001);
+      vec2 tangent = vec2(-delta.y, delta.x) * side;
+      vec2 swirl = tangent * (speed * 2.2 * u_vortex * influence);
+
+      // 3. Soft radial parting + Z-buoyancy billow (powder lifts and clouds in 3D)
+      vec2 radial = normalize(delta + vec2(0.0001)) * (speed * 0.45 * influence);
+      float liftZ = (speed * 1.15 + 0.14) * influence * (0.6 + 0.8 * (rnd.z - 0.3));
+
+      fluidDisp.xy += (advect + swirl + radial) * u_mouseStrength * grainMobility;
+      fluidDisp.z  += liftZ * u_mouseStrength * grainMobility;
+      stirEnergy   += influence * (speed * 2.4 + 0.25);
+    }
+  }
+
+  // Extra fine turbulent clouding where the fluid is actively stirred
+  fluidDisp += (hash31(a_id * 9.31) - 0.5) * min(stirEnergy, 1.2) * 0.16 * u_scatter;
+  pos += fluidDisp;
+
+  // Smooth 3D camera parallax following pointer gently
   vec2 m = u_mouse * u_mouseStrength;
-  vec2 mouseWorld = vec2(m.x * 2.1, m.y * 1.15);
-  float distM = length(pos.xy - mouseWorld);
-  float mouseLift = exp(-distM * distM * 0.55);
-  pos.y += mouseLift * (0.28 * u_mouseStrength) * (0.35 + 0.65 * abs(m.y));
-  pos.z += mouseLift * (0.30 * u_mouseStrength);
-
-  // Oblique low-angle camera view (key to razor-sharp caustic silk ridges!)
-  pos.xz = rot(m.x * 0.32) * pos.xz;
-  pos.yz = rot(-0.26 - m.y * 0.24) * pos.yz;
-  pos.xy += vec2(-m.x * 0.20, -m.y * 0.14);
+  pos.xz = rot(m.x * 0.24) * pos.xz;
+  pos.yz = rot(-0.26 - m.y * 0.18) * pos.yz;
+  pos.xy += vec2(-m.x * 0.14, -m.y * 0.10);
 
   // Perspective projection
   float aspect = u_res.x / max(u_res.y, 1.0);
@@ -162,37 +219,34 @@ void main() {
   vec2 clip = vec2(camPos.x / aspect, camPos.y) * fov * invZ;
   gl_Position = vec4(clip, clamp((-camPos.z - 0.5) / 10.0, -1.0, 1.0), 1.0);
 
-  // Localized muted aquamarine/teal patches + rich electric cobalt/sapphire
+  // Chromatics: electric cobalt/sapphire + localized aquamarine + stardust flare on stirred wakes
   float tealField = smoothstep(0.24, 0.66, noise3(vec3(pos.x * 0.68 - t * 0.15, pos.z * 0.68 + 1.9, 2.7 + sheet * 0.4)));
   float rightBlueBoost = smoothstep(0.20, 1.85, pos.x);
   tealField *= (1.0 - rightBlueBoost * 0.72) * u_tealMix;
 
+  float stirGlow = clamp(stirEnergy * 0.55, 0.0, 1.0);
   float crestHeight = smoothstep(-0.55, 0.85, pos.y + n1 * 0.42);
   vec3 deepBase = u_colorPrimary * 0.72;
   vec3 col = mix(deepBase, u_colorPrimary * 1.65, clamp(0.35 + crestHeight * 0.85, 0.0, 1.0));
-  col = mix(col, u_colorSecondary * 1.65, tealField * 0.85);
-  col = mix(col, u_colorHighlight * 1.55, smoothstep(0.48, 0.98, crestHeight) * 0.58);
+  col = mix(col, u_colorSecondary * 1.65, clamp(tealField * 0.85 + stirGlow * 0.28, 0.0, 1.0));
+  col = mix(col, u_colorHighlight * 1.60, clamp(smoothstep(0.48, 0.98, crestHeight) * 0.58 + stirGlow * 0.48, 0.0, 1.0));
 
-  // Depth attenuation: foreground & mid-waves stay vivid, far-back hills fade smoothly into black
   float depthFade = smoothstep(-6.6, -3.5, camPos.z);
   float sheetAlpha = sheet < 0.5 ? 1.0 : 0.72;
 
-  // Fine stardust twinkle
   float twinkle = 0.72 + 0.28 * sin(u_time * (1.2 + rnd4 * 2.4) + a_id * 0.53);
-  v_sparkle = smoothstep(0.76, 1.0, rnd.z) * twinkle;
+  v_sparkle = clamp(smoothstep(0.76, 1.0, rnd.z) * twinkle + stirGlow * 0.65, 0.0, 1.0);
 
   float perspScale = clamp(invZ * 3.35, 0.45, 1.80);
 
   if (u_pass < 0.5) {
-    // Pass 0: Rich cobalt/sapphire ambient bloom bleeding softly into black void
     gl_PointSize = (52.0 + rnd.x * 68.0) * perspScale * u_dpr;
-    v_alpha = 0.072 * u_glow * edgeMask * depthFade * sheetAlpha;
+    v_alpha = (0.072 + stirGlow * 0.04) * u_glow * edgeMask * depthFade * sheetAlpha;
     v_color = mix(u_colorPrimary * 1.2, col, 0.65);
   } else {
-    // Pass 1: Dense, luminous glittering sand particles
     float sizeVar = mix(0.85, 1.70, pow(rnd.x, 2.2));
     gl_PointSize = u_pointSize * sizeVar * perspScale * u_dpr;
-    v_alpha = (0.42 + 0.55 * pow(rnd4, 1.2)) * edgeMask * depthFade * sheetAlpha * mix(1.0, 0.55, isDust);
+    v_alpha = (0.42 + 0.55 * pow(rnd4, 1.2) + stirGlow * 0.22) * edgeMask * depthFade * sheetAlpha * mix(1.0, 0.55, isDust);
     v_color = col + u_colorHighlight * (0.65 * v_sparkle);
   }
 }
@@ -248,13 +302,17 @@ function compileShader(gl, type, source) {
 export const defaultParams = {
   particleCount: 130000,
   glowCount: 4200,
-  speed: 1.0,
+  speed: 0.85,
   amplitude: 1.0,
   fold: 1.05,
   pointSize: 2.0,
   glow: 1.15,
-  scatter: 1.0,
-  mouseStrength: 1.0,
+  scatter: 1.1,
+  mouseStrength: 1.35,
+  viscosity: 0.68,
+  vortex: 1.15,
+  fluidRadius: 0.72,
+  turbulence: 0.75,
   tealMix: 0.95,
   colorPrimary: '#2058ff',
   colorSecondary: '#3cc4ba',
@@ -267,6 +325,19 @@ export const presets = [
     id: 'sapphire-flow',
     label: 'SAPPHIRE',
     params: { ...defaultParams },
+  },
+  {
+    id: 'silk-honey',
+    label: 'VISCOUS',
+    params: {
+      ...defaultParams,
+      viscosity: 0.90,
+      vortex: 1.65,
+      fluidRadius: 0.95,
+      speed: 0.55,
+      turbulence: 0.45,
+      mouseStrength: 1.6,
+    },
   },
   {
     id: 'abyssal-cyan',
@@ -321,16 +392,25 @@ export const presets = [
 
 export const controlSchema = [
   {
-    group: 'MOTION & FORCE',
+    group: 'FLUID PHYSICS',
     items: [
-      { key: 'speed', label: 'DRIFT SPEED', unit: '×', min: 0.0, max: 3.0, step: 0.05 },
-      { key: 'amplitude', label: 'WAVE HEIGHT', unit: 'M', min: 0.3, max: 2.0, step: 0.05 },
-      { key: 'fold', label: 'SILK FOLD', unit: 'RAD', min: 0.2, max: 2.0, step: 0.05 },
-      { key: 'mouseStrength', label: 'MOUSE FORCE', unit: 'G', min: 0.0, max: 2.5, step: 0.05 },
+      { key: 'mouseStrength', label: 'STIR FORCE', unit: 'G', min: 0.0, max: 2.5, step: 0.05 },
+      { key: 'viscosity', label: 'VISCOSITY', unit: 'CP', min: 0.15, max: 0.96, step: 0.02 },
+      { key: 'vortex', label: 'VORTEX CURL', unit: 'RAD', min: 0.0, max: 2.4, step: 0.05 },
+      { key: 'fluidRadius', label: 'WAKE RADIUS', unit: 'M', min: 0.30, max: 1.45, step: 0.05 },
+      { key: 'turbulence', label: 'CURRENTS', unit: 'HZ', min: 0.0, max: 2.0, step: 0.05 },
     ],
   },
   {
-    group: 'PARTICLE FIELD',
+    group: 'WAVE & SILK',
+    items: [
+      { key: 'speed', label: 'DRIFT SPEED', unit: '×', min: 0.0, max: 2.5, step: 0.05 },
+      { key: 'amplitude', label: 'WAVE HEIGHT', unit: 'M', min: 0.3, max: 2.0, step: 0.05 },
+      { key: 'fold', label: 'SILK FOLD', unit: 'RAD', min: 0.2, max: 2.0, step: 0.05 },
+    ],
+  },
+  {
+    group: 'POWDER FIELD',
     items: [
       { key: 'particleCount', label: 'DENSITY', unit: 'PTS', min: 25000, max: 160000, step: 5000 },
       { key: 'pointSize', label: 'GRAIN SIZE', unit: 'PX', min: 0.9, max: 3.2, step: 0.05 },
@@ -350,7 +430,7 @@ export const controlSchema = [
   },
 ];
 
-export function mount(canvas, initialParams = {}) {
+export function mount(canvas, initialParams = {}, callbacks = {}) {
   const opts = { ...defaultParams, ...initialParams };
   const gl = canvas.getContext('webgl', {
     alpha: false,
@@ -389,6 +469,12 @@ export function mount(canvas, initialParams = {}) {
     uMouseStrength: gl.getUniformLocation(program, 'u_mouseStrength'),
     uScatter: gl.getUniformLocation(program, 'u_scatter'),
     uTealMix: gl.getUniformLocation(program, 'u_tealMix'),
+    uViscosity: gl.getUniformLocation(program, 'u_viscosity'),
+    uVortex: gl.getUniformLocation(program, 'u_vortex'),
+    uFluidRadius: gl.getUniformLocation(program, 'u_fluidRadius'),
+    uTurbulence: gl.getUniformLocation(program, 'u_turbulence'),
+    uTrail: gl.getUniformLocation(program, 'u_trail'),
+    uTrailAge: gl.getUniformLocation(program, 'u_trailAge'),
     uColorPrimary: gl.getUniformLocation(program, 'u_colorPrimary'),
     uColorSecondary: gl.getUniformLocation(program, 'u_colorSecondary'),
     uColorHighlight: gl.getUniformLocation(program, 'u_colorHighlight'),
@@ -408,24 +494,92 @@ export function mount(canvas, initialParams = {}) {
 
   ensureBuffer(Math.max(opts.particleCount, opts.glowCount));
 
+  // Fluid wake ring buffer
+  const trailData = new Float32Array(TRAIL_LEN * 4);
+  const trailAge = new Float32Array(TRAIL_LEN);
+  let trailHead = 0;
+
   const targetMouse = { x: 0, y: 0 };
   const smoothMouse = { x: 0, y: 0 };
+  let prevWorldX = 0;
+  let prevWorldY = 0;
+  let hasPrevPointer = false;
+
+  function pointerToWorld(nx, ny) {
+    const aspect = canvas.width / Math.max(canvas.height, 1);
+    return {
+      x: nx * aspect * 1.92,
+      y: ny * 1.92,
+    };
+  }
+
+  function injectWake(wx, wy, vx, vy, normX, normY) {
+    const idx = trailHead * 4;
+    trailData[idx] = wx;
+    trailData[idx + 1] = wy;
+    trailData[idx + 2] = Math.max(-1.6, Math.min(1.6, vx));
+    trailData[idx + 3] = Math.max(-1.6, Math.min(1.6, vy));
+    trailAge[trailHead] = 1.0;
+    trailHead = (trailHead + 1) % TRAIL_LEN;
+
+    if (callbacks.onFluidStir) {
+      const spd = Math.hypot(vx, vy);
+      callbacks.onFluidStir(normX, normY, spd);
+    }
+  }
 
   function onPointerMove(e) {
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    const inside =
+      e.clientX >= rect.left &&
+      e.clientX <= rect.right &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom;
+
     const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
     targetMouse.x = Math.max(-1.25, Math.min(1.25, nx));
     targetMouse.y = Math.max(-1.25, Math.min(1.25, ny));
+
+    if (!inside) {
+      hasPrevPointer = false;
+      return;
+    }
+
+    const w = pointerToWorld(nx, ny);
+    if (hasPrevPointer) {
+      const vx = (w.x - prevWorldX) * 2.2;
+      const vy = (w.y - prevWorldY) * 2.2;
+      if (Math.hypot(vx, vy) > 0.015) {
+        injectWake(w.x, w.y, vx, vy, nx, ny);
+      }
+    }
+    prevWorldX = w.x;
+    prevWorldY = w.y;
+    hasPrevPointer = true;
+  }
+
+  function onPointerDown(e) {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
+    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+    const w = pointerToWorld(nx, ny);
+    // Gentle liquid ripple bloom on click/tap
+    injectWake(w.x, w.y, 0.35, 0.35, nx, ny);
+    injectWake(w.x, w.y, -0.35, -0.25, nx, ny);
   }
 
   function onPointerLeave() {
     targetMouse.x = 0;
     targetMouse.y = 0;
+    hasPrevPointer = false;
   }
 
   window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('pointerdown', onPointerDown, { passive: true });
   window.addEventListener('pointerleave', onPointerLeave, { passive: true });
 
   let dpr = 1;
@@ -449,7 +603,7 @@ export function mount(canvas, initialParams = {}) {
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
 
   let rafId = 0;
-  let elapsed = 2.4; // Start in an expressive billowing wave state immediately
+  let elapsed = 2.4;
   let lastTs = performance.now();
   let paused = false;
   let fpsFrames = 0;
@@ -467,6 +621,21 @@ export function mount(canvas, initialParams = {}) {
       currentFps = Math.round((fpsFrames * 1000) / (now - fpsLast));
       fpsFrames = 0;
       fpsLast = now;
+    }
+
+    // Update viscous fluid wakes (advect + damp + settle smoothly)
+    const decayRate = 0.22 + (1.0 - opts.viscosity) * 1.45; // higher viscosity = wakes linger longer
+    const velDrag = Math.exp(-dt * (0.9 + opts.viscosity * 1.8));
+    for (let i = 0; i < TRAIL_LEN; i++) {
+      if (trailAge[i] > 0.001) {
+        const idx = i * 4;
+        // Gently drift wake center along its own momentum
+        trailData[idx] += trailData[idx + 2] * dt * 0.28;
+        trailData[idx + 1] += trailData[idx + 3] * dt * 0.28;
+        trailData[idx + 2] *= velDrag;
+        trailData[idx + 3] *= velDrag;
+        trailAge[i] = Math.max(0, trailAge[i] - dt * decayRate);
+      }
     }
 
     const ease = 1 - Math.exp(-dt * 4.2);
@@ -497,18 +666,22 @@ export function mount(canvas, initialParams = {}) {
     gl.uniform1f(loc.uMouseStrength, opts.mouseStrength);
     gl.uniform1f(loc.uScatter, opts.scatter);
     gl.uniform1f(loc.uTealMix, opts.tealMix);
+    gl.uniform1f(loc.uViscosity, opts.viscosity);
+    gl.uniform1f(loc.uVortex, opts.vortex);
+    gl.uniform1f(loc.uFluidRadius, opts.fluidRadius);
+    gl.uniform1f(loc.uTurbulence, opts.turbulence);
+    gl.uniform4fv(loc.uTrail, trailData);
+    gl.uniform1fv(loc.uTrailAge, trailAge);
     gl.uniform3f(loc.uColorPrimary, c1[0], c1[1], c1[2]);
     gl.uniform3f(loc.uColorSecondary, c2[0], c2[1], c2[2]);
     gl.uniform3f(loc.uColorHighlight, c3[0], c3[1], c3[2]);
 
-    // Pass 0: Ambient bloom haze
     if (opts.glow > 0.01) {
       gl.uniform1f(loc.uPass, 0.0);
       gl.uniform1f(loc.uCount, opts.glowCount);
       gl.drawArrays(gl.POINTS, 0, opts.glowCount);
     }
 
-    // Pass 1: Crisp glittering silk particles
     gl.uniform1f(loc.uPass, 1.0);
     gl.uniform1f(loc.uCount, opts.particleCount);
     gl.drawArrays(gl.POINTS, 0, opts.particleCount);
@@ -531,6 +704,7 @@ export function mount(canvas, initialParams = {}) {
       cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerleave', onPointerLeave);
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
@@ -543,15 +717,14 @@ export function mount(canvas, initialParams = {}) {
 export function generateModuleCode(params) {
   const p = { ...defaultParams, ...params };
   return `/**
- * Celestia Particles — Glowing Blue Particle Flow
+ * Celestia Particles — Glowing Blue Particle Flow (Liquid-Powder Physics)
  * Generated with custom parameters. Zero dependencies, pure WebGL.
  * License: Apache-2.0 (https://github.com/sinaida-space/celestia-particles)
  */
 
+const TRAIL_LEN = ${TRAIL_LEN};
 const VERT_SRC = \`${VERT_SRC.trim()}\`;
-
 const FRAG_SRC = \`${FRAG_SRC.trim()}\`;
-
 const DEFAULTS = ${JSON.stringify(p, null, 2)};
 
 function hexToRgb(hex) {
@@ -591,15 +764,36 @@ export function createParticleFlow(canvas, overrides = {}) {
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, ids, gl.STATIC_DRAW);
 
-  const target = { x: 0, y: 0 };
-  const mouse = { x: 0, y: 0 };
+  const trailData = new Float32Array(TRAIL_LEN * 4);
+  const trailAge = new Float32Array(TRAIL_LEN);
+  let head = 0, prevX = 0, prevY = 0, hasPrev = false;
+  const target = { x: 0, y: 0 }, mouse = { x: 0, y: 0 };
+
+  const toWorld = (nx, ny) => ({ x: nx * (canvas.width / Math.max(canvas.height, 1)) * 1.92, y: ny * 1.92 });
+  const pushWake = (wx, wy, vx, vy) => {
+    const i = head * 4;
+    trailData[i] = wx; trailData[i + 1] = wy;
+    trailData[i + 2] = Math.max(-1.6, Math.min(1.6, vx));
+    trailData[i + 3] = Math.max(-1.6, Math.min(1.6, vy));
+    trailAge[head] = 1.0;
+    head = (head + 1) % TRAIL_LEN;
+  };
+
   const onMove = (e) => {
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return;
-    target.x = Math.max(-1.25, Math.min(1.25, ((e.clientX - r.left) / r.width) * 2 - 1));
-    target.y = Math.max(-1.25, Math.min(1.25, -(((e.clientY - r.top) / r.height) * 2 - 1)));
+    const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+    const ny = -(((e.clientY - r.top) / r.height) * 2 - 1);
+    target.x = Math.max(-1.25, Math.min(1.25, nx));
+    target.y = Math.max(-1.25, Math.min(1.25, ny));
+    const w = toWorld(nx, ny);
+    if (hasPrev) {
+      const vx = (w.x - prevX) * 2.2, vy = (w.y - prevY) * 2.2;
+      if (Math.hypot(vx, vy) > 0.015) pushWake(w.x, w.y, vx, vy);
+    }
+    prevX = w.x; prevY = w.y; hasPrev = true;
   };
-  const onLeave = () => { target.x = 0; target.y = 0; };
+  const onLeave = () => { target.x = 0; target.y = 0; hasPrev = false; };
   window.addEventListener('pointermove', onMove, { passive: true });
   window.addEventListener('pointerleave', onLeave, { passive: true });
 
@@ -629,6 +823,20 @@ export function createParticleFlow(canvas, overrides = {}) {
     const dt = Math.min((now - last) * 0.001, 0.05);
     last = now;
     elapsed += dt * opts.speed;
+
+    const decay = 0.22 + (1.0 - opts.viscosity) * 1.45;
+    const drag = Math.exp(-dt * (0.9 + opts.viscosity * 1.8));
+    for (let i = 0; i < TRAIL_LEN; i++) {
+      if (trailAge[i] > 0.001) {
+        const k = i * 4;
+        trailData[k] += trailData[k + 2] * dt * 0.28;
+        trailData[k + 1] += trailData[k + 3] * dt * 0.28;
+        trailData[k + 2] *= drag;
+        trailData[k + 3] *= drag;
+        trailAge[i] = Math.max(0, trailAge[i] - dt * decay);
+      }
+    }
+
     const ease = 1 - Math.exp(-dt * 4.2);
     mouse.x += (target.x - mouse.x) * ease;
     mouse.y += (target.y - mouse.y) * ease;
@@ -651,6 +859,12 @@ export function createParticleFlow(canvas, overrides = {}) {
     gl.uniform1f(u('u_mouseStrength'), opts.mouseStrength);
     gl.uniform1f(u('u_scatter'), opts.scatter);
     gl.uniform1f(u('u_tealMix'), opts.tealMix);
+    gl.uniform1f(u('u_viscosity'), opts.viscosity);
+    gl.uniform1f(u('u_vortex'), opts.vortex);
+    gl.uniform1f(u('u_fluidRadius'), opts.fluidRadius);
+    gl.uniform1f(u('u_turbulence'), opts.turbulence);
+    gl.uniform4fv(u('u_trail'), trailData);
+    gl.uniform1fv(u('u_trailAge'), trailAge);
     gl.uniform3f(u('u_colorPrimary'), c1[0], c1[1], c1[2]);
     gl.uniform3f(u('u_colorSecondary'), c2[0], c2[1], c2[2]);
     gl.uniform3f(u('u_colorHighlight'), c3[0], c3[1], c3[2]);
@@ -711,7 +925,7 @@ export const shaderMeta = {
   id: 'glowing-blue-flow',
   code: 'DECK-01',
   name: 'GLOWING BLUE FLOW',
-  subtitle: 'Billowing 3D silk particle field with caustic folds & pointer parallax',
+  subtitle: 'Rheoscopic liquid-powder silk field with viscous vortex wakes & stardust audio',
   filename: 'glowing-blue-flow.js',
   defaultParams,
   presets,
